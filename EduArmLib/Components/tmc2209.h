@@ -17,7 +17,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "stm32g4xx_hal.h"
-#include "uart_protocol.h" // Importe l'interface UART
+#include "uart_protocol.h" // Imports the UART interface
+#include "arm_config.h"    // Ratio, microsteps, step limit: single point
 
 /*
 GPIO EN
@@ -66,12 +67,12 @@ CH Polarity                                      : High
 #define TMC2209_REG_IHOLD_IRUN 0x10 // Driver current control (IHOLD / IRUN / IHOLDDELAY)
 #define TMC2209_REG_TPOWERDOWN 0x11 // Powerdown delay (reset default = 20)
 #define TMC2209_REG_CHOPCONF   0x6C // Chopper and driver configuration
-
-#define GEAR_REDUCER 30
-#define TMC2209_MICROSTEPS_PER_FULL_STEP 256U
-#define TMC2209_TIMER_TICK_HZ   1000000
-#define TMC2209_STEP_FREQ_MIN   16  
-#define TMC2209_STEP_FREQ_MAX   30000
+#define TMC2209_REG_TCOOLTHRS  0x14 // StallGuard4 velocity threshold
+#define TMC2209_REG_SGTHRS     0x40 // StallGuard4 threshold
+#define TMC2209_REG_SG_RESULT  0x41 // StallGuard4 result
+#define TMC2209_REG_COOLCONF   0x42 // CoolStep / StallGuard configuration
+#define TMC2209_REG_DRV_STATUS 0x6F // Driver status (stall, overtemp, ...)
+#define TMC2209_TIMER_INPUT_HZ  160000000U
 
 /* Enum values are also the repeated blue LED pulse counts. */
 typedef enum {
@@ -108,6 +109,7 @@ typedef struct {
     uint32_t           step_channel;   /**< Timer PWM channel used for steps. */
     uint32_t           step_freq;      /**< Step frequency in Hz. */
     volatile uint32_t  step_remaining; /**< Remaining steps; updated by interrupts. */
+    bool               continuous;     /**< Continuous mode: PWM without per-pulse interrupt. */
     bool               is_enabled;     /**< Driver enable state. */
     uint8_t            run_current;    /**< Run current setting (0 to 31). */
     uint8_t            hold_current;   /**< Hold current setting (0 to 31). */
@@ -176,7 +178,7 @@ bool TMC2209_Check_UART(TMC2209_t *driver);
   * @retval true At least one step remains.
   * @retval false The motor is stopped.
   */
-bool TMC2209_Is_Mooving(TMC2209_t *driver);
+bool TMC2209_Is_Moving(TMC2209_t *driver);
 
 /**
   * @brief  Writes a 32-bit value to a TMC2209 register.
@@ -259,7 +261,42 @@ void TMC2209_Set_Speed(TMC2209_t *driver, uint32_t freq_hz);
   * @param  driver TMC2209 driver instance.
   * @param  steps Number of steps to generate.
   * @retval None.
+  * @note   Counted mode, with one interrupt per pulse: reserved for
+  *         small low-frequency test movements. Closed-loop motion
+  *         uses the continuous mode below.
   */
 void TMC2209_Set_Step(TMC2209_t *driver, uint32_t steps);
+
+/**
+  * @brief  Starts (or updates) STEP generation in continuous mode.
+  * @param  driver  TMC2209 driver instance.
+  * @param  freq_hz STEP frequency in Hz, clamped to
+  *                 TMC2209_MIN_STEP_FREQ_HZ..TMC2209_MAX_STEP_FREQ_HZ
+  *                 (250 kHz, see arm_config.h). 0 = stop stepping.
+  * @retval None.
+  */
+void TMC2209_Start_Continuous(TMC2209_t *driver, uint32_t freq_hz);
+
+/**
+  * @brief  Writes the motor current (IHOLD_IRUN register only).
+  * @param  driver       TMC2209 driver instance.
+  * @param  run_current  IRUN, 0 to 31 (fraction (IRUN+1)/32 of full scale).
+  * @param  hold_current IHOLD, 0 to 31.
+  * @retval true UART write succeeded.
+  */
+bool TMC2209_Set_Current(TMC2209_t *driver, uint8_t run_current,
+                         uint8_t hold_current);
+
+/**
+  * @brief  Configures StallGuard4 for homing against a hard stop.
+  * @param  driver    TMC2209 driver instance.
+  * @param  sgthrs    SGTHRS threshold, 0 to 255. To validate on the bench.
+  * @param  tcoolthrs TCOOLTHRS velocity threshold.
+  * @retval true Both UART writes succeeded.
+  * @note   Detection is reported via the DIAG pin (PB14, rising EXTI).
+  */
+bool TMC2209_Configure_StallGuard(TMC2209_t *driver, uint8_t sgthrs,
+                                  uint32_t tcoolthrs);
+
 
 #endif // TMC2209_H

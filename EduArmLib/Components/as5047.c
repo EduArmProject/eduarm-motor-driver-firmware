@@ -14,6 +14,7 @@
 
 #include "as5047.h"
 #include <stddef.h>
+#include "arm_config.h"
 
 /**
   * @brief  Verify even parity over a 16-bit AS5047P SPI frame.
@@ -114,9 +115,8 @@ void AS5047_Init(AS5047_t *encoder, SPI_HandleTypeDef *hspi, GPIO_TypeDef *cs_po
     encoder->last_raw_angle    = 0;
     encoder->total_angle_deg   = 0.0f;
 
-    /* Initialize gearbox reduction (default 1:30) and precalculate inverse */
-    encoder->gear_ratio        = 30.0f;
-    encoder->inv_gear_ratio    = 1.0f / 30.0f;
+    encoder->gear_ratio        = ARM_GEAR_RATIO;
+    encoder->inv_gear_ratio    = 1.0f / ARM_GEAR_RATIO;
     encoder->arm_angle_deg     = 0.0f;
 
     /* Initialize diagnostic fields */
@@ -322,7 +322,7 @@ void AS5047_Set_Zero(AS5047_t *encoder)
 {
     encoder->zero_raw_angle        = (int16_t)encoder->raw_angle;
     encoder->revolution_count      = 0;
-    encoder->last_raw_angle        = 0;
+    encoder->last_raw_angle        = (int32_t)encoder->raw_angle;
     encoder->multiturn_initialized = true;
 
     encoder->angle_deg             = 0.0f;

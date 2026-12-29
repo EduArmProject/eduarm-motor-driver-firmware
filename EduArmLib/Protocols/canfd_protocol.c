@@ -10,7 +10,7 @@
 #include <string.h>
 #include "fdcan.h"
 #include "canfd_defs.h"
-
+#include "arm_config.h"
 
 #define CAN_RX_QUEUE_LENGTH 8U
 
@@ -20,6 +20,38 @@ static CANFD_Frame_t rx_queue[CAN_RX_QUEUE_LENGTH];
 static volatile uint8_t rx_head = 0U;
 static volatile uint8_t rx_tail = 0U;
 static volatile uint8_t rx_count = 0U;
+
+static CANFD_Diagnostics_t g_diag;
+#define CAN_TX_QUEUE_SIZE 3U  /* STM32G431: 3 TX buffers, fixed layout */
+
+uint8_t FDCAN_NodeAddress(void)
+{
+    return g_node_addr;
+}
+
+bool FDCAN_TxQueue_IsEmpty(void)
+{
+    return HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) >= CAN_TX_QUEUE_SIZE;
+}
+
+CANFD_Diagnostics_t FDCAN_GetDiagnostics(void)
+{
+    CANFD_Diagnostics_t copy;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    copy = g_diag;
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+    return copy;
+}
+
+static bool IsValidFdLength(uint8_t len)
+{
+    return (len <= 8U) || (len == 12U) || (len == 16U) || (len == 20U) ||
+           (len == 24U) || (len == 32U) || (len == 48U) || (len == 64U);
+}
 
 
 
@@ -85,6 +117,20 @@ void FDCAN_Init(uint8_t node_addr)
     uint32_t tdc_offset;
     g_node_addr = node_addr;
 
+#if (ACCEPT_ALL_TRAME == 1)
+    const uint32_t starts[] = {
+        0x000U,
+        0x000U,
+        0x000U,
+        0x000U
+    };
+    const uint32_t ends[] = {
+        0x7FFU,
+        0x7FFU,
+        0x7FFU,
+        0x7FFU
+    };
+#else
     const uint32_t starts[] = {
         CAN_MAKE_ID(CAN_FUNC_STOP, 0U),
         CAN_MAKE_ID(CAN_FUNC_INIT, 0U),
@@ -97,20 +143,7 @@ void FDCAN_Init(uint8_t node_addr)
         CAN_MAKE_ID(CAN_FUNC_HOMING, CAN_ADDR_BROADCAST),
         CAN_MAKE_ID(CAN_FUNC_LED, CAN_ADDR_BROADCAST)
     };
-
-    // const uint32_t starts[] = {
-    //     0x000U,
-    //     0x000U,
-    //     0x000U,
-    //     0x000U
-    // };
-    // const uint32_t ends[] = {
-    //     0x7FFU,
-    //     0x7FFU,
-    //     0x7FFU,
-    //     0x7FFU
-    // };
-
+#endif
 
     filter.IdType = FDCAN_STANDARD_ID;
     filter.FilterType = FDCAN_FILTER_RANGE;
@@ -185,14 +218,17 @@ HAL_StatusTypeDef FDCAN_Send_Msg(uint32_t std_id, const uint8_t *pData, uint8_t 
     FDCAN_TxHeaderTypeDef tx_header = {0};
     uint8_t tx_data[CAN_MAX_PAYLOAD_SIZE] = {0};
 
-    if ((std_id > CAN_STD_ID_MASK) || (len > CAN_MAX_PAYLOAD_SIZE))
+    if ((std_id > CAN_STD_ID_MASK) || !IsValidFdLength(len) ||
+        ((pData == NULL) && (len > 0U)))
     {
+        g_diag.tx_error++;
         return HAL_ERROR;
     }
 
     /* Check if Tx Queue has free slots */
     if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan1) == 0U)
     {
+        g_diag.tx_busy++;
         return HAL_BUSY; /* All 3 Tx Queue slots are full */
     }
     if ((pData != NULL) && (len > 0U))
@@ -210,7 +246,15 @@ HAL_StatusTypeDef FDCAN_Send_Msg(uint32_t std_id, const uint8_t *pData, uint8_t 
     tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
     tx_header.MessageMarker = 0U;
 
-    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_header, tx_data);
+    {
+        HAL_StatusTypeDef status =
+            HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &tx_header, tx_data);
+        if (status != HAL_OK)
+        {
+            g_diag.tx_error++;
+        }
+        return status;
+    }
 }
 
 /**
@@ -241,6 +285,14 @@ void FDCAN_Receive_Msg(uint32_t RxFifo)
             continue;
         }
 
+        /* Only the specification's FD + BRS frames are accepted. */
+        if ((rx_header.FDFormat != FDCAN_FD_CAN) ||
+            (rx_header.BitRateSwitch != FDCAN_BRS_ON))
+        {
+            g_diag.rx_rejected_format++;
+            continue;
+        }
+
         uint8_t address = CAN_GET_ADDR(rx_header.Identifier);
         uint32_t function = CAN_GET_FUNC(rx_header.Identifier);
         if ((address != CAN_ADDR_BROADCAST) &&
@@ -257,7 +309,16 @@ void FDCAN_Receive_Msg(uint32_t RxFifo)
         uint32_t primask = __get_PRIMASK();
         __disable_irq();
 
-       if (rx_count < CAN_RX_QUEUE_LENGTH)
+        uint8_t usable = CAN_RX_QUEUE_LENGTH - 2U;
+        if (function == CAN_FUNC_DISABLE)
+        {
+            usable = CAN_RX_QUEUE_LENGTH - 1U;
+        }
+        else if (function == CAN_FUNC_STOP)
+        {
+            usable = CAN_RX_QUEUE_LENGTH;
+        }
+        if (rx_count < usable)
         {
             CANFD_Frame_t *slot = &rx_queue[rx_head];
             slot->func = function;
@@ -270,6 +331,10 @@ void FDCAN_Receive_Msg(uint32_t RxFifo)
             rx_head = (uint8_t)((rx_head + 1U) % CAN_RX_QUEUE_LENGTH);
             rx_count++;
         }
+        else
+        {
+            g_diag.rx_queue_drop++;
+        }
 
         if (primask == 0U)
         {
@@ -278,8 +343,8 @@ void FDCAN_Receive_Msg(uint32_t RxFifo)
     }
 }
 /**
-  * @brief  Read the next validated command, prioritizing an emergency stop.
-  * @param  command Destination command structure.
+  * @brief  Read the next validated command, STOP first, then DISABLE.
+  * @param  frame Destination command structure.
   * @retval true A command was read; false when no command is pending.
   */
 bool FDCAN_Next_Frame(CANFD_Frame_t *frame)
@@ -296,7 +361,40 @@ bool FDCAN_Next_Frame(CANFD_Frame_t *frame)
 
     if (rx_count > 0U)
     {
-        *frame = rx_queue[rx_tail];
+        /* Chosen position in the queue, 0 = oldest. */
+        uint8_t chosen = 0U;
+        static const uint32_t priority_funcs[2] = {
+            CAN_FUNC_STOP, CAN_FUNC_DISABLE
+        };
+        for (uint8_t p = 0U; p < 2U; p++)
+        {
+            bool found = false;
+            for (uint8_t i = 0U; i < rx_count; i++)
+            {
+                uint8_t idx = (uint8_t)((rx_tail + i) % CAN_RX_QUEUE_LENGTH);
+                if (rx_queue[idx].func == priority_funcs[p])
+                {
+                    chosen = i;
+                    found = true;
+                    break;
+                }
+            }
+            if (found)
+            {
+                break;
+            }
+        }
+
+        *frame = rx_queue[(rx_tail + chosen) % CAN_RX_QUEUE_LENGTH];
+
+        /* Close the gap by shifting the older frames one
+         * slot towards the tail of the queue: their relative order is preserved. */
+        for (uint8_t i = chosen; i > 0U; i--)
+        {
+            uint8_t dst = (uint8_t)((rx_tail + i) % CAN_RX_QUEUE_LENGTH);
+            uint8_t src = (uint8_t)((rx_tail + i - 1U) % CAN_RX_QUEUE_LENGTH);
+            rx_queue[dst] = rx_queue[src];
+        }
         rx_tail = (uint8_t)((rx_tail + 1U) % CAN_RX_QUEUE_LENGTH);
         rx_count--;
         available = true;
@@ -332,6 +430,7 @@ void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *hfdcan, uint32_t ErrorSt
 {
     if ((hfdcan == &hfdcan1) && ((ErrorStatusITs & FDCAN_IT_BUS_OFF) != 0U))
     {
+        g_diag.bus_off++;
         CLEAR_BIT(hfdcan->Instance->CCCR, FDCAN_CCCR_INIT);
     }
 }

@@ -23,6 +23,21 @@ typedef struct
 } CANFD_Frame_t;
 
 /**
+  * @brief Bus diagnostic counters, never reset to zero.
+  * @details They make silent losses visible: RX queue full,
+  *          non-FD/BRS frame rejected, TX queue full, TX error, bus-off.
+  *          Read via FDCAN_GetDiagnostics().
+  */
+typedef struct
+{
+    uint32_t rx_queue_drop;       /**< Software queue full, frame dropped. */
+    uint32_t rx_rejected_format;  /**< Non-FD frame or frame without BRS rejected. */
+    uint32_t tx_busy;             /**< Hardware TX queue full. */
+    uint32_t tx_error;            /**< Invalid TX parameters / HAL failure. */
+    uint32_t bus_off;             /**< Bus-off occurrences. */
+} CANFD_Diagnostics_t;
+
+/**
   * @brief  Configure FDCAN filters, start the module, and activate notifications.
   * @retval None
   */
@@ -36,11 +51,27 @@ void FDCAN_Init(uint8_t node_addr);
 void FDCAN_Receive_Msg(uint32_t RxFifo);
 
 /**
-  * @brief  Read the next validated command for the application.
-  * @param  command Destination command structure.
+  * @brief  Read the next validated command, STOP first, then DISABLE.
+  * @param  frame Destination command structure.
   * @retval true A command was read; false when no command is pending.
   */
 bool FDCAN_Next_Frame(CANFD_Frame_t *frame);
+
+/**
+  * @brief  Node address, single source (read from the DIPs at boot).
+  * @retval Address 1 to 6, or 0 if FDCAN_Init has not yet been called.
+  */
+uint8_t FDCAN_NodeAddress(void);
+
+/**
+  * @brief  true if the hardware TX queue is completely empty.
+  */
+bool FDCAN_TxQueue_IsEmpty(void);
+
+/**
+  * @brief Copy of the diagnostic counters.
+  */
+CANFD_Diagnostics_t FDCAN_GetDiagnostics(void);
 
 /**
   * @brief  Queue a CAN-FD message for transmission.

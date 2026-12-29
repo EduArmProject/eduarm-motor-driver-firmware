@@ -1,7 +1,8 @@
 #include "canfd_init.h"
+#include <stddef.h>
 #include "canfd_tx.h"
 
-uint8_t motor_add = 0U;
+static uint8_t node_addr = 0U;
 
 static AS5047_t encoder;
 static TMC2209_t motor;
@@ -20,13 +21,19 @@ static bool Init_Address(void)
 {
     uint32_t start = HAL_GetTick();
 
-    motor_add = Read_DIP_Switches();
-    while ((motor_add == 0U) && ((HAL_GetTick() - start) < 1000U))
+    /* Valid addresses: 1 to 6 only. 0 is reserved for the Raspberry,
+     * 7 does not exist : both are rejected. */
+    do
     {
+        node_addr = Read_DIP_Switches();
+        if ((node_addr >= CAN_ADDR_MIN) && (node_addr <= CAN_ADDR_MAX))
+        {
+            return true;
+        }
         HAL_Delay(10U);
-        motor_add = Read_DIP_Switches();
-    }
-    return motor_add != 0U;
+    } while ((HAL_GetTick() - start) < 1000U);
+
+    return false;
 }
 
 /**
@@ -125,7 +132,7 @@ bool Init_All(SPI_HandleTypeDef *hspi,
     {
         return false;
     }
-    FDCAN_Init(motor_add);
+    FDCAN_Init(node_addr);
     ready_mask |= CAN_HEALTH_DIP_OK | CAN_HEALTH_FDCAN_OK;
 
 
@@ -153,7 +160,7 @@ uint8_t GetHealth(void)
 
 uint8_t CANFD_Init_Handle(const CANFD_Frame_t *frame)
 {
-    if (frame->len != CAN_DLC_INIT)
+    if ((frame == NULL) || (frame->len != CAN_DLC_INIT))
     {
         return CAN_ACK_INVALID_PARAM;
     }
@@ -166,7 +173,7 @@ uint8_t CANFD_Init_Handle(const CANFD_Frame_t *frame)
                  ? CAN_ACK_OK : CAN_ACK_AXIS_FAULT;
 
         case CAN_INIT_CLEAR_FAULTS:
-             return  CAN_ACK_AXIS_FAULT; // Clear faults later
+            return CAN_ACK_NOT_IMPLEMENTED; /* not yet implemented */
 
         case CAN_INIT_GET_INFO:
         {
@@ -176,12 +183,16 @@ uint8_t CANFD_Init_Handle(const CANFD_Frame_t *frame)
                 (uint8_t)(EDUARM_FW_VERSION & 0xFFU),
                 (uint8_t)(EDUARM_FW_VERSION >> 8)
             };
-            CANFD_Send_AckData(CAN_FUNC_INIT, info, sizeof(info));
+            if (frame->addr != CAN_ADDR_BROADCAST)
+            {
+                (void)CANFD_Send_AckData(CAN_FUNC_INIT, info, sizeof(info));
+            }
             return CAN_ACK_NONE;
         }
 
         case CAN_INIT_SW_RESET:
-            CANFD_Reboot(CAN_FUNC_INIT);
+            CANFD_Reboot(CAN_FUNC_INIT,
+                         frame->addr != CAN_ADDR_BROADCAST);
             return CAN_ACK_NONE;
 
         default:

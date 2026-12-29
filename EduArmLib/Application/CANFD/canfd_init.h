@@ -34,9 +34,6 @@ bool Init_IsReady(uint8_t mask);
  */
 uint8_t CANFD_Init_Handle(const CANFD_Frame_t *frame);
 
-/** @brief Node address read from the hardware DIP switches. */
-extern uint8_t motor_add;
-
 /**
  * @brief Gets the motor-driver instance managed by the configuration module.
  * @return Pointer to the motor-driver instance.
@@ -54,5 +51,5 @@ AS5047_t *GetEncoder(void);
  * @return Bit mask of initialized and healthy components.
  */
 uint8_t GetHealth(void);
-#endif /* CANFD_CONFIG_H */
+#endif /* CANFD_INIT_H */
  

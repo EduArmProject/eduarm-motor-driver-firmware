@@ -32,7 +32,7 @@ uint8_t  CANFD_Led_Handle(const uint8_t *payload, uint8_t len)
         case CAN_LED_BLINK:
             led_blink_enabled = 1U;
             led_blink_tick = HAL_GetTick();
-            LED_Off(LED_GREEN_GPIO_Port, LED_GREEN_Pin);
+            LED_On(LED_GREEN_GPIO_Port, LED_GREEN_Pin);
             LED_Off(LED_BLUE_GPIO_Port, LED_BLUE_Pin);
             break;
 

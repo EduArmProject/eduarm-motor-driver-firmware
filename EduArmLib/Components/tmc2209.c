@@ -401,6 +401,8 @@ bool TMC2209_Init(
     driver->step_timer     = step_timer;
     driver->step_channel   = step_channel;
     driver->step_remaining = 0;
+    driver->continuous     = false;
+    driver->step_freq      = 0;
 
     driver->is_enabled       = false;
     driver->error_flag       = false;
@@ -452,8 +454,14 @@ void TMC2209_Disable(TMC2209_t *driver) {
   */
 void TMC2209_Stop(TMC2209_t *driver) {
     if (driver->step_timer != NULL) {
-        HAL_TIM_PWM_Stop_IT(driver->step_timer, driver->step_channel);
+        if (driver->continuous) {
+            HAL_TIM_PWM_Stop(driver->step_timer, driver->step_channel);
+        } else {
+            HAL_TIM_PWM_Stop_IT(driver->step_timer, driver->step_channel);
+        }
     }
+    driver->continuous = false;
+    driver->step_freq = 0U;
     driver->step_remaining = 0U;
 }
 /**
@@ -487,7 +495,7 @@ void TMC2209_Set_Step(TMC2209_t *driver, uint32_t steps) {
     if (driver->is_enabled == false)
         TMC2209_Enable(driver);
 
-    if (driver->step_remaining > 0)
+    if (driver->step_remaining > 0 || driver->continuous)
         return;
 
     driver->step_remaining = steps;
@@ -508,7 +516,8 @@ void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim) {
 
     TMC2209_t *driver = tmc2209_driver;
 
-    if (driver->step_remaining == 0U) {
+    /* Continuous mode: no per-pulse interrupt, nothing to count. */
+    if (driver->continuous || driver->step_remaining == 0U) {
         return;
     }
 
@@ -526,19 +535,40 @@ void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim) {
   * @retval None
   */
 void TMC2209_Set_Speed(TMC2209_t *driver, uint32_t freq_hz) {
-    uint32_t counter_register_value;
+    uint32_t total_divider;
+    uint32_t prescaler_divider;
+    uint32_t period_ticks;
 
-    if (freq_hz < TMC2209_STEP_FREQ_MIN) {
-        freq_hz = TMC2209_STEP_FREQ_MIN;
+    if (freq_hz < TMC2209_MIN_STEP_FREQ_HZ) {
+        freq_hz = TMC2209_MIN_STEP_FREQ_HZ;
     }
-    if (freq_hz > TMC2209_STEP_FREQ_MAX) {
-        freq_hz = TMC2209_STEP_FREQ_MAX;
+    if (freq_hz > TMC2209_MAX_STEP_FREQ_HZ) {
+        freq_hz = TMC2209_MAX_STEP_FREQ_HZ;
     }
 
-    counter_register_value = (TMC2209_TIMER_TICK_HZ / freq_hz) - 1;
+    /*
+     * STEP timer with 160 MHz input, prescaler adjusted to the frequency:
+     * at 250 kHz, total divider 640, prescaler 1, period 640 ticks,
+     * high time 320 ticks = 2 us (datasheet: 100 ns minimum, x20 margin)
+     * and frequency resolution of about 0.16%. At 16 Hz, the prescaler
+     * increases to keep the period within TIM1's 16 bits.
+     * The STM32 prescaler is buffered: a change takes effect at the
+     * next period, with no spurious pulse.
+     */
+    total_divider = TMC2209_TIMER_INPUT_HZ / freq_hz;
+    prescaler_divider = (total_divider + 65535U) / 65536U;
+    if (prescaler_divider == 0U) {
+        prescaler_divider = 1U;
+    }
+    period_ticks = total_divider / prescaler_divider;
+    if (period_ticks < 2U) {
+        period_ticks = 2U;
+    }
 
-    __HAL_TIM_SET_AUTORELOAD(driver->step_timer, counter_register_value);
-    __HAL_TIM_SET_COMPARE(driver->step_timer, driver->step_channel, (counter_register_value + 1) / 2);
+    __HAL_TIM_SET_PRESCALER(driver->step_timer, prescaler_divider - 1U);
+    __HAL_TIM_SET_AUTORELOAD(driver->step_timer, period_ticks - 1U);
+    __HAL_TIM_SET_COMPARE(driver->step_timer, driver->step_channel,
+                          period_ticks / 2U);
 
     if ((driver->step_timer->Instance->CR1 & TIM_CR1_CEN) == 0) {
         driver->step_timer->Instance->EGR = TIM_EGR_UG;
@@ -547,14 +577,71 @@ void TMC2209_Set_Speed(TMC2209_t *driver, uint32_t freq_hz) {
     driver->step_freq = freq_hz;
 }
 
+void TMC2209_Start_Continuous(TMC2209_t *driver, uint32_t freq_hz) {
+    if (driver == NULL || driver->step_timer == NULL) {
+        return;
+    }
+    if (freq_hz == 0U) {
+        TMC2209_Stop(driver);
+        return;
+    }
+    TMC2209_Set_Speed(driver, freq_hz);
+    if (!driver->continuous) {
+        driver->step_remaining = 0U;
+        /* PWM without interrupt: the control loop reads the encoder. */
+        HAL_TIM_PWM_Start(driver->step_timer, driver->step_channel);
+        driver->continuous = true;
+    }
+}
+
+bool TMC2209_Set_Current(TMC2209_t *driver, uint8_t run_current,
+                         uint8_t hold_current) {
+    uint32_t current_value = 0U;
+
+    if (driver == NULL) {
+        return false;
+    }
+    /* IHOLD bits 4..0, IRUN bits 12..8, IHOLDDELAY bits 19..16. */
+    current_value |= (uint32_t)(hold_current & 0x1FU) << 0;
+    current_value |= (uint32_t)(run_current & 0x1FU) << 8;
+    current_value |= (uint32_t)7U << 16;
+
+    if (!TMC2209_WriteRegister(driver, TMC2209_REG_IHOLD_IRUN, current_value)) {
+        driver->debug_error_code = TMC2209_ERROR_TX_IHOLD_IRUN;
+        return false;
+    }
+    driver->run_current = (uint8_t)(run_current & 0x1FU);
+    driver->hold_current = (uint8_t)(hold_current & 0x1FU);
+    return true;
+}
+
+bool TMC2209_Configure_StallGuard(TMC2209_t *driver, uint8_t sgthrs,
+                                  uint32_t tcoolthrs) {
+    if (driver == NULL) {
+        return false;
+    }
+    /* StallGuard4 (StealthChop): SGTHRS threshold + TCOOLTHRS velocity
+     * threshold. Detection is output on DIAG. Thresholds to validate on the bench. */
+    if (!TMC2209_WriteRegister(driver, TMC2209_REG_SGTHRS, sgthrs)) {
+        return false;
+    }
+    HAL_Delay(2);
+    if (!TMC2209_WriteRegister(driver, TMC2209_REG_TCOOLTHRS,
+                               tcoolthrs & 0x000FFFFFU)) {
+        return false;
+    }
+    HAL_Delay(2);
+    return true;
+}
+
 /**
   * @brief  Checks whether the motor is moving.
   * @param  driver TMC2209 driver instance.
   * @retval true Motor is moving.
   * @retval false Motor is stopped.
   */
-bool TMC2209_Is_Mooving(TMC2209_t *driver) {
-    if (driver->step_remaining > 0)
+bool TMC2209_Is_Moving(TMC2209_t *driver) {
+      if (driver->step_remaining > 0 || driver->continuous)
         return true;
     return false;
 }
