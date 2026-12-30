@@ -14,7 +14,7 @@ build/
 *.map
 *.list
 *.srec
-
+tests/
 # ---------- IDE settings (Eclipse / STM32CubeIDE) ----------
 .settings/
 .cproject

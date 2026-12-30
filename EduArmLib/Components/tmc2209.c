@@ -26,6 +26,7 @@
   */
 
 #include "tmc2209.h"
+#include "arm_config.h"
 TMC2209_t *tmc2209_driver = NULL;
 
 /**
@@ -418,7 +419,11 @@ bool TMC2209_Init(
     // Keep motor disabled at startup (EN active low, pulled high = disabled)
     HAL_GPIO_WritePin(driver->enn_port, driver->enn_pin, GPIO_PIN_SET);
 
-    bool status = TMC2209_Configure(driver, false, true, false, 16, 8);
+    bool status = TMC2209_Configure(driver, false,
+                                    ARM_TMC_STEALTHCHOP_DEFAULT != 0,
+                                    false,
+                                    ARM_TMC_RUN_CURRENT_DEFAULT,
+                                    ARM_TMC_HOLD_CURRENT_DEFAULT);
     if (!status)
         return false;
     tmc2209_driver = driver;

@@ -11,6 +11,7 @@
 #include "fdcan.h"
 #include "canfd_defs.h"
 #include "arm_config.h"
+#include "canfd_debug.h"
 
 #define CAN_RX_QUEUE_LENGTH 8U
 
@@ -285,21 +286,26 @@ void FDCAN_Receive_Msg(uint32_t RxFifo)
             continue;
         }
 
-        /* Only the specification's FD + BRS frames are accepted. */
+        /* Only the specification's FD + BRS frames are accepted,
+         * unless the classic-CAN bench debug switch is on. */
+#if (DEBUG_ACCEPT_CLASSIC_CAN == 0)
         if ((rx_header.FDFormat != FDCAN_FD_CAN) ||
             (rx_header.BitRateSwitch != FDCAN_BRS_ON))
         {
             g_diag.rx_rejected_format++;
             continue;
         }
+#endif
 
         uint8_t address = CAN_GET_ADDR(rx_header.Identifier);
         uint32_t function = CAN_GET_FUNC(rx_header.Identifier);
+#if (ACCEPT_ALL_TRAME == 0)
         if ((address != CAN_ADDR_BROADCAST) &&
             ((g_node_addr == CAN_ADDR_RASP) || (address != g_node_addr)))
         {
             continue;
         }
+#endif
         uint8_t len = DLCToBytes(rx_header.DataLength);
         if (len > CAN_MAX_PAYLOAD_SIZE)
         {

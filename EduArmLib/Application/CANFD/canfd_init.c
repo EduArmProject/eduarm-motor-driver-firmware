@@ -1,5 +1,7 @@
 #include "canfd_init.h"
 #include <stddef.h>
+#include "canfd_debug.h"
+#include "canfd_motion.h"
 #include "canfd_tx.h"
 
 static uint8_t node_addr = 0U;
@@ -19,6 +21,10 @@ static TIM_HandleTypeDef *s_step_timer;
  */
 static bool Init_Address(void)
 {
+#if (DEBUG_FORCE_NODE_ADDRESS >= 1) && (DEBUG_FORCE_NODE_ADDRESS <= 6)
+    node_addr = DEBUG_FORCE_NODE_ADDRESS; /* bench debug: DIP ignored */
+    return true;
+#else
     uint32_t start = HAL_GetTick();
 
     /* Valid addresses: 1 to 6 only. 0 is reserved for the Raspberry,
@@ -34,6 +40,7 @@ static bool Init_Address(void)
     } while ((HAL_GetTick() - start) < 1000U);
 
     return false;
+#endif
 }
 
 /**
@@ -168,12 +175,20 @@ uint8_t CANFD_Init_Handle(const CANFD_Frame_t *frame)
     switch (frame->data[0])
     {
         case CAN_INIT_REINIT_SENSORS:
+            /* Re-initializing the motor/encoder mid-motion would pull
+             * the reference and the driver config from under the
+             * control loop: refuse while moving or homing. */
+            if ((CANFD_Motion_State() == CAN_MOTION_STATE_MOVING) ||
+                (CANFD_Motion_State() == CAN_MOTION_STATE_HOMING))
+            {
+                return CAN_ACK_BUSY;
+            }
             return (Init_Components(CAN_HEALTH_UART_TMC_OK |
                                     CAN_HEALTH_ENCODER_OK) == 0U)
                  ? CAN_ACK_OK : CAN_ACK_AXIS_FAULT;
 
         case CAN_INIT_CLEAR_FAULTS:
-            return CAN_ACK_NOT_IMPLEMENTED; /* not yet implemented */
+            return CANFD_Motion_ClearFault();
 
         case CAN_INIT_GET_INFO:
         {

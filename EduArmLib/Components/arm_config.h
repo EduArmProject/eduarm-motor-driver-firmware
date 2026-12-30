@@ -8,7 +8,6 @@
 #ifndef ARM_CONFIG_H
 #define ARM_CONFIG_H
 
-#define ACCEPT_ALL_TRAME 1
 /**
   * @brief Gear ratio: motor turns per joint turn.
   *
@@ -67,6 +66,15 @@
   * @brief Motor current full scale, in mA, used to convert the Imax
   *        field of MOVE frames into IRUN (0..31).
   */
+/**
+ * @brief Hard-coded TMC2209 defaults (CONFIG frame not implemented:
+ *        these values are compiled in and cannot be changed over CAN).
+ *        StealthChop on, run current 16/31, hold current 8/31, 256 microsteps, shaft direction normal.
+ */
+#define ARM_TMC_STEALTHCHOP_DEFAULT     1
+#define ARM_TMC_RUN_CURRENT_DEFAULT     16U
+#define ARM_TMC_HOLD_CURRENT_DEFAULT    8U
+
 #define ARM_TMC_CURRENT_FULL_SCALE_MA   1770U
 
 /**

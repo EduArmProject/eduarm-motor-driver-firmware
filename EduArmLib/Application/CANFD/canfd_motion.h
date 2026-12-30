@@ -160,6 +160,14 @@ uint8_t CANFD_Motion_State(void);
 bool CANFD_Motion_IsHomed(void);
 
 /**
+ * @brief Clear a latched motion fault (INIT clear-faults command).
+ * @retval CAN_ACK_OK if no fault or fault cleared (axis left
+ *         DISABLED, explicit ENABLE required); CAN_ACK_ENCODER_FAULT
+ *         or CAN_ACK_MOTOR_FAULT if the hardware is still not ready.
+ */
+uint8_t CANFD_Motion_ClearFault(void);
+
+/**
   * @brief Call from the EXTI interrupt of the TMC2209 DIAG pin.
   * @note  Only sets a flag: the motion process handles it (end of
   *        StallGuard homing, or fault if moving). The

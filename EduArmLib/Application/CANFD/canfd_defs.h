@@ -14,7 +14,10 @@
 // https://community.st.com/stm32-mcus-60/how-to-use-fdcan-to-create-a-simple-communication-with-a-basic-filter-132821
 // https://www.st.com/resource/en/application_note/an5348-introduction-to-fdcan-peripherals-for-stm32-mcus-stmicroelectronics.pdf
 
-#define EDUARM_PROTO_VERSION    0x0001U
+/* Protocol 3.0, firmware 1.0, little-endian in the Get Info ACK:
+ * bytes 00 03 00 01. Bump the firmware version on every release. */
+#define EDUARM_PROTO_VERSION    0x0300U
+#define EDUARM_FW_VERSION       0x0100U
 
 /** @defgroup CAN_Standard_Identifiers CAN standard identifiers
   * @{
@@ -104,8 +107,8 @@
 #define CAN_CFG_FLAGS_MASK      0x07U
 #define CAN_CFG_SPREADCYCLE     0x01U
 #define CAN_CFG_SHAFT_DIR       0x02U
-#define CAN_CFG_STALLGUARD_EN   0x04U
-#define CAN_CFG_RESERVED        0x08U
+#define CAN_CFG_RESERVED        0x04U
+#define CAN_CFG_STALLGUARD_EN   0x08U
 #define CAN_CFG_MICROSTEPS_SHIFT 4U
 #define CAN_CFG_MICROSTEPS_MASK 0xF0U
 #define CAN_SAVE_ALL            0x01U

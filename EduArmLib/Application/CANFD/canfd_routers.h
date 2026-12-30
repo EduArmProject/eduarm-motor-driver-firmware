@@ -27,5 +27,8 @@ void CANFD_Routes(const CANFD_Frame_t *frame);
   */
 void CANFD_Routes_Process(void);
 
+/** @brief Number of unknown-function frames received and ignored. */
+uint32_t CANFD_Routes_UnknownCount(void);
+
 
 #endif /* CANFD_ROUTERS_H */

@@ -8,7 +8,9 @@
 #include "canfd_tx.h"
 #include <stddef.h>
 #include <string.h>
+#include "canfd_debug.h"
 #include "canfd_init.h"
+#include "canfd_motion.h"
 #include "canfd_payload.h"
 #include "canfd_protocol.h"
 #include "main.h"
@@ -99,6 +101,9 @@ void CANFD_Reboot(uint32_t func, bool send_ack)
 
 void CANFD_Telemetry_Process(void)
 {
+#if (DEBUG_DISABLE_HEARTBEAT == 1)
+    return; /* bench debug: quiet bus, reports/alerts still sent */
+#else
     static uint32_t next_due_ms = 0U;
     static bool started = false;
     uint32_t now = HAL_GetTick();
@@ -117,7 +122,10 @@ void CANFD_Telemetry_Process(void)
     }
     next_due_ms = now + HEARTBEAT_PERIOD_MS;
 
-    if (GetHealth() == HEALTH_ALL_OK)
+    /* Heartbeat only when healthy AND not in motion fault: a faulted
+     * axis must show up as DRIVER_STATE, not as a healthy heartbeat. */
+    if ((GetHealth() == HEALTH_ALL_OK) &&
+        (CANFD_Motion_State() != CAN_MOTION_STATE_FAULT))
     {
         (void)FDCAN_Send_Msg(CAN_MAKE_ID(CAN_FUNC_HEARTBEAT,
                                          FDCAN_NodeAddress()),
@@ -127,4 +135,5 @@ void CANFD_Telemetry_Process(void)
     {
         (void)CANFD_Send_DriverState();
     }
+#endif
 }

@@ -14,6 +14,7 @@
 #include "canfd_motion.h"
 #include <stddef.h>
 #include "arm_config.h"
+#include "canfd_debug.h"
 #include "canfd_defs.h"
 #include "canfd_init.h"
 #include "canfd_payload.h"
@@ -32,6 +33,9 @@ static float    last_measured_deg = 0.0f;
 static uint32_t motion_start_tick = 0U;
 static uint32_t motion_timeout_ms = 0U;
 static uint8_t  settle_ticks = 0U;
+#if (DEBUG_DISABLE_PID == 1)
+static float    prev_error_deg = 0.0f; /* open-loop crossing detection */
+#endif
 static uint8_t  encoder_failures = 0U;
 static uint32_t last_process_tick = 0U;
 
@@ -274,6 +278,30 @@ uint8_t CANFD_Motion_State(void)
     return motion_state;
 }
 
+uint8_t CANFD_Motion_ClearFault(void)
+{
+    uint8_t ready;
+
+    if (motion_state != CAN_MOTION_STATE_FAULT)
+    {
+        return CAN_ACK_OK; /* nothing to clear */
+    }
+    ready = Check_Hardware_Ready();
+    if (ready != CAN_ACK_OK)
+    {
+        return ready; /* fault stays until the hardware answers again */
+    }
+    TMC2209_Stop(GetMotor());
+    PID_Reset(&pid);
+    commanded_speed_deg_s = 0.0f;
+    diag_irq_flag = false;
+    encoder_failures = 0U;
+    /* Back to DISABLED, not enabled: an explicit ENABLE is required
+     * before the axis can move again. */
+    motion_state = CAN_MOTION_STATE_DISABLED;
+    return CAN_ACK_OK;
+}
+
 bool CANFD_Motion_IsHomed(void)
 {
     return homed;
@@ -475,6 +503,9 @@ uint8_t CANFD_Move_Handle(const CANFD_Frame_t *frame)
     }
     PID_Set_Output_Limits(&pid, -speed_limit_deg_s, speed_limit_deg_s);
     PID_Reset(&pid);
+#if (DEBUG_DISABLE_PID == 1)
+    prev_error_deg = target_deg - last_measured_deg;
+#endif
     settle_ticks = 0U;
     encoder_failures = 0U;
     diag_irq_flag = false;
@@ -649,6 +680,20 @@ void CANFD_Motion_Process(void)
 
     Retry_Pending_Tx();
 
+#if (DEBUG_PERIODIC_POSITION_REPORT_MS > 0)
+    {
+        static uint32_t last_report_tick = 0U;
+        if ((now - last_report_tick) >= DEBUG_PERIODIC_POSITION_REPORT_MS)
+        {
+            last_report_tick = now;
+            if (Read_Position())
+            {
+                Send_Report(CAN_POSITION_PHASE_END);
+            }
+        }
+    }
+#endif
+
     if ((motion_state != CAN_MOTION_STATE_MOVING) &&
         (motion_state != CAN_MOTION_STATE_HOMING))
     {
@@ -686,6 +731,17 @@ void CANFD_Motion_Process(void)
         }
 
         error_deg = target_deg - last_measured_deg;
+#if (DEBUG_DISABLE_PID == 1)
+        /* Open loop at constant speed never settles inside the
+         * tolerance band: stop on target crossing instead. */
+        if (((prev_error_deg > 0.0f) && (error_deg <= 0.0f)) ||
+            ((prev_error_deg < 0.0f) && (error_deg >= 0.0f)))
+        {
+            Finish_Motion(CAN_MOTION_STATE_ENABLED_IDLE);
+            return;
+        }
+        prev_error_deg = error_deg;
+#endif
         if (Abs_Float(error_deg) <= ARM_POSITION_TOLERANCE_DEG)
         {
             settle_ticks++;
@@ -700,8 +756,17 @@ void CANFD_Motion_Process(void)
             settle_ticks = 0U;
         }
 
+#if (DEBUG_DISABLE_PID == 1)
+        /* Open loop bench mode: constant speed toward the target,
+         * ramp still applied below, stop on encoder crossing (the
+         * tolerance check above). No step-loss correction. */
+        (void)dt_s;
+        desired_speed = (error_deg > 0.0f) ? speed_limit_deg_s
+                                           : -speed_limit_deg_s;
+#else
         desired_speed = PID_Calculer_Commande(&pid, target_deg,
                                               last_measured_deg, dt_s);
+#endif
         commanded_speed_deg_s = Ramp_Toward(commanded_speed_deg_s,
                                             desired_speed, dt_s);
         Apply_Speed(commanded_speed_deg_s);
